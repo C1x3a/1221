@@ -1,6 +1,6 @@
 import {TTL,DEVICE_NAMES,PUBLIC_TRANSPORT,token,parseLines,hasSendableText,replaceDeviceEntries,validBatch,validPair,validTransport,pairingCode,readPair,seal,unseal,copyBatch} from './core.mjs';
 import {migrateController,addNamedDevices,renameDevice,removeDevice,saveGroup,groupSelection} from './manage.mjs';
-import {extractIdentitySegments,peopleToText,idShape} from './extract.mjs';
+import {extractIdentitySegments,peopleToText,idShape,idChecksumOk} from './extract.mjs';
 import {orderDevices,assignSegments} from './assign.mjs';
 import {createSyncCode,syncKey,fetchSettings,putSettings} from './sync.mjs';
 const $=id=>document.getElementById(id);
@@ -61,8 +61,8 @@ async function joinSharedSettings(event){event.preventDefault();if(syncBusy)retu
 function saveSelection(){work.selected=[...selected];work.activeGroup=activeGroup;save()}
 function scheduleOutbox(){if(viewTimer)return;viewTimer=setTimeout(()=>{viewTimer=null;save();renderOutbox()},60)}
 function pairFor(device){return {v:2,host:prefs.controller.host,device:device.id,key:device.key,name:device.name,broker:{urls:[...prefs.controller.transport.urls],username:prefs.controller.transport.username,password:prefs.controller.transport.password}}}
-function pairURL(pair){return new URL('./',location.href).href+'#pair='+pairingCode(pair)}
-function finished(status){return ['copied','confirmed','deleted'].includes(status)}
+function pairURL(pair){const base=/^(?:127\.0\.0\.1|localhost)$/.test(location.hostname)?'https://c1x3a.github.io/1221/clipboard/':new URL('./',location.href).href;return base+'#pair='+pairingCode(pair)}
+function finished(status){return ['copied','confirmed','filled','deleted'].includes(status)}
 function currentPhoneBatch(){return work.inbox.find(b=>b.device===prefs.phone?.device)}
 function clearExpired(){const now=Date.now();work.outbox=work.outbox.filter(b=>b.batch.createdAt>now-TTL);work.inbox=work.inbox.filter(b=>b.batch.createdAt>now-TTL);save()}
 function alive(link){return !!link&&link.open&&link.authenticated&&Date.now()-(link.lastSeen||0)<35000}
@@ -133,10 +133,10 @@ async function handleControllerMessage(topic,payload){
  if(msg.t==='hello'||msg.t==='ping'){await sendToPhone(d,{t:msg.t==='hello'?'ready':'pong',name:d.name});updateNetwork();flushDevice(d.id);return}
  if(msg.t==='receipt'){
   const row=work.outbox.find(x=>x.device===d.id&&x.batch.id===msg.id);
-  if(!row||!['received','copying','copied','confirmed','error','deleted'].includes(msg.status))return;
-  if(msg.status==='received'&&['copying','copied','confirmed','deleted'].includes(row.status))return;
+  if(!row||!['received','copying','copied','confirmed','filling','filled','error','deleted'].includes(msg.status))return;
+  if(msg.status==='received'&&['copying','copied','confirmed','filling','filled','deleted'].includes(row.status))return;
   if(!Number.isInteger(msg.copied)||msg.copied<0||msg.copied>row.batch.items.length)return;
-  if(['copied','confirmed'].includes(msg.status)&&msg.copied!==row.batch.items.length)return;
+  if(['copied','confirmed','filled'].includes(msg.status)&&msg.copied!==row.batch.items.length)return;
   row.status=msg.status;row.copied=msg.copied;row.error=typeof msg.error==='string'?msg.error.slice(0,180):'';scheduleOutbox();
  }
 }
@@ -174,7 +174,7 @@ async function flushDevice(id){
   if(Date.now()-(row.lastAttempt||0)<5000)continue;
   row.lastAttempt=Date.now();
   const device=prefs.controller.devices.find(d=>d.id===id);if(!device)continue;
-  try{await sendToPhone(device,{t:'batch',batch:row.batch});if(row.status==='queued')row.status='sent'}catch{row.status='queued'}
+  try{await sendToPhone(device,row.autoFill?{t:'batch',batch:row.batch,autoFill:row.autoFill}:{t:'batch',batch:row.batch});if(row.status==='queued')row.status='sent'}catch{row.status='queued'}
  }}finally{link.flushing=false;scheduleOutbox()}
 }
 function renderDevices(){
@@ -216,7 +216,7 @@ function updateTargets(){const current=$('extract-target').value;$('extract-targ
 function runExtraction(){clearTimeout(extractTimer);try{extractSegments=extractIdentitySegments($('extract-source').value);extractRows=extractSegments.flatMap(segment=>segment.people.map(row=>Object.assign(row,{segmentId:segment.id,segmentOrder:segment.order})));renderExtraction();rebuildAssignments()}catch(err){$('extract-summary').textContent=err.message}}
 function usableSegments(){return extractSegments.filter(segment=>{const rows=segment.people.filter(row=>row.selected);return rows.length&&rows.every(row=>String(row.name).trim()&&idShape(row.id))})}
 function segmentTitle(segment){const names=segment.people.filter(row=>row.selected&&row.name.trim()).map(row=>row.name.trim());return '第 '+segment.order+' 段 · '+segment.label+(names.length?' · '+names.join('、'):'')}
-function extractionSummary(){const n=extractRows.filter(r=>r.selected).length,missing=extractRows.filter(r=>!r.name.trim()).length,usable=usableSegments().length;$('extract-summary').textContent=extractRows.length?'识别 '+extractSegments.length+' 段、'+extractRows.length+' 人；'+usable+' 段可分配，选中 '+n+' 人'+(missing?'；'+missing+' 项姓名待补填':''):'没有识别到身份证信息。请让每个组合之间空一行。';$('extract-apply').disabled=!n}
+function extractionSummary(){const n=extractRows.filter(r=>r.selected).length,missing=extractRows.filter(r=>!r.name.trim()).length,warn=extractRows.filter(r=>r.selected&&r.checksumOk===false).length,usable=usableSegments().length;$('extract-summary').textContent=extractRows.length?'识别 '+extractSegments.length+' 段、'+extractRows.length+' 人；'+usable+' 段可分配，选中 '+n+' 人'+(missing?'；'+missing+' 项姓名待补填':'')+(warn?'；⚠️ '+warn+' 项身份证校验位存疑，请核对':''):'没有识别到身份证信息。请让每个组合之间空一行。';$('extract-apply').disabled=!n}
 function renderSegmentOverview(){$('segment-overview').replaceChildren(...extractSegments.map(segment=>{const chip=el('div','segment-chip'),count=segment.people.filter(row=>row.selected).length;chip.append(el('strong','',segmentTitle(segment)),el('span','',count+' / '+segment.people.length+' 人已选'));return chip}))}
 function reconcileAssignments(){
  if(!extractSegments.length)return;const existing=new Map(assignmentRows.map(row=>[row.deviceId,row.segmentId])),valid=new Set(usableSegments().map(segment=>segment.id));
@@ -238,8 +238,8 @@ function renderExtraction(){
  $('extract-results').hidden=!extractRows.length;$('extract-rows').replaceChildren(...extractRows.map((r,i)=>{
   const row=el('tr'),selectCell=el('td'),check=el('input');check.type='checkbox';check.checked=r.selected;check.setAttribute('aria-label','选择第 '+(i+1)+' 人');check.onchange=()=>{r.selected=check.checked;refreshExtraction()};selectCell.append(check);
   const nameCell=el('td'),name=el('input');name.value=r.name;name.maxLength=60;name.placeholder='请补填姓名';name.setAttribute('aria-label','第 '+(i+1)+' 人姓名');name.oninput=()=>{r.name=name.value;refreshExtraction()};nameCell.append(name);
-  const idCell=el('td'),id=el('input');id.value=r.id;id.maxLength=18;id.spellcheck=false;id.autocomplete='off';id.setAttribute('aria-label','第 '+(i+1)+' 人身份证');id.oninput=()=>{r.id=id.value;refreshExtraction()};idCell.append(id);
-  const reason=el('td','extract-reason'),label=el('div','','第 '+r.segmentOrder+' 段 · '+r.reason),details=el('details'),summary=el('summary','','查看原文片段');details.append(summary,el('p','',r.source));reason.append(label,details);row.append(selectCell,nameCell,idCell,reason);return row;
+  const idCell=el('td'),id=el('input');id.value=r.id;id.maxLength=18;id.spellcheck=false;id.autocomplete='off';id.setAttribute('aria-label','第 '+(i+1)+' 人身份证');id.oninput=()=>{r.id=id.value.trim().toUpperCase();r.checksumOk=idChecksumOk(r.id);label.className=r.checksumOk===false?'extract-warn':'';refreshExtraction()};idCell.append(id);
+  const reason=el('td','extract-reason'),label=el('div',r.checksumOk===false?'extract-warn':'','第 '+r.segmentOrder+' 段 · '+r.reason),details=el('details'),summary=el('summary','','查看原文片段');details.append(summary,el('p','',r.source));reason.append(label,details);row.append(selectCell,nameCell,idCell,reason);return row;
  }));extractionSummary();renderSegmentOverview();
 }
 function applyExtraction(){
@@ -261,10 +261,12 @@ function updateCompose(){
  const eligible=same?(hasSendableText(work.shared)?selected.size:0):prefs.controller.devices.filter(d=>selected.has(d.id)&&hasSendableText(work.drafts[d.id])).length;
  $('item-count').textContent=same?count+' 条':eligible+' 部有内容';
  $('preview').replaceChildren();if(same&&count){for(let i=0;i<Math.min(count,20);i++)$('preview').append(el('span','','第 '+(i+1)+' 条'))}
- $('send').textContent='发送给 '+eligible+' 部手机';$('send').disabled=!eligible||sending;
+ $('send').textContent='仅发送给 '+eligible+' 部手机';$('send').disabled=!eligible||sending;
+ if($('send-maoyan')){$('send-maoyan').textContent='🎬 发送并打开猫眼填表（'+eligible+' 台）';$('send-maoyan').disabled=!eligible||sending}
+ if($('send-piaoxingqiu')){$('send-piaoxingqiu').textContent='🎫 发送并打开票星球填表（'+eligible+' 台）';$('send-piaoxingqiu').disabled=!eligible||sending}
  $('selected-count').textContent='已选 '+selected.size+' / '+(prefs.controller?.devices.length||0)+' 台';
 }
-const statusText={queued:'等待连接 · 保存在当前电脑标签页',sent:'已发出 · 等待手机回执',received:'手机已接收 · 等待点击复制',copying:'手机正在逐条复制',copied:'逐条复制完成 · 历史待手机确认',confirmed:'手机已确认全部进入历史',error:'需要处理',deleted:'手机已清空当前内容'};
+const statusText={queued:'等待连接 · 保存在当前电脑标签页',sent:'已发出 · 等待手机回执',received:'手机已接收 · 可在悟空助手一键填表',filling:'悟空助手正在自动填入实名',filled:'已在目标App全部填入并核对完成',copying:'手机正在执行 / 逐条复制',copied:'逐条复制完成 · 历史待手机确认',confirmed:'手机已完成确认',error:'需要处理',deleted:'手机已清空当前内容'};
 function renderOutbox(){
  if(!prefs.controller)return;
  const box=$('outbox');box.replaceChildren();box.className=work.outbox.length?'':'empty';
@@ -277,13 +279,15 @@ function renderOutbox(){
   box.append(item);
  }
 }
-async function sendSelected(){
+async function sendSelected(autoFill=''){
  if(!selected.size||sending)return;
+ const autoMode=typeof autoFill==='string'?autoFill:'';
  clearExpired();const prepared=[],targets=prefs.controller.devices.filter(x=>selected.has(x.id));let skipped=0;
- try{for(const d of targets){const source=work.compose==='different'?work.drafts[d.id]||'':work.shared||'';if(!hasSendableText(source)){skipped++;continue}let items;try{items=parseLines(source,240)}catch(err){throw new Error(d.name+'：'+err.message)}const previous=work.outbox.find(row=>row.device===d.id),createdAt=Math.max(Date.now(),(previous?.batch.createdAt||0)+1);prepared.push({device:d.id,batch:{id:token(18),createdAt,items},status:'queued',copied:0})}}
+ try{for(const d of targets){const source=work.compose==='different'?work.drafts[d.id]||'':work.shared||'';if(!hasSendableText(source)){skipped++;continue}let items;try{items=parseLines(source,240)}catch(err){throw new Error(d.name+'：'+err.message)}if(autoMode&&(items.length%2!==0))throw new Error(d.name+'：自动填表需要“姓名一行、身份证一行”成对出现');const previous=work.outbox.find(row=>row.device===d.id),createdAt=Math.max(Date.now(),(previous?.batch.createdAt||0)+1);prepared.push({device:d.id,batch:{id:token(18),createdAt,items},autoFill:autoMode,status:'queued',copied:0})}}
  catch(err){feedback(err.message,true);return}
  if(!prepared.length){feedback('所选手机的发送内容均为空，本次没有发送。',true);return}
- work.outbox=replaceDeviceEntries(work.outbox,prepared);save();renderOutbox();feedback('已向 '+prepared.length+' 部手机发送最新内容'+(skipped?'；跳过 '+skipped+' 部空白手机。':'。')+' 新内容会覆盖旧内容。');
+ const modeHint=autoMode==='maoyan'?'，并通知悟空助手自动打开【猫眼】填表':autoMode==='piaoxingqiu'?'，并通知悟空助手自动打开【票星球】填表':'';
+ work.outbox=replaceDeviceEntries(work.outbox,prepared);save();renderOutbox();feedback('已向 '+prepared.length+' 部手机发送最新内容'+modeHint+(skipped?'；跳过 '+skipped+' 部空白手机。':'。')+' 新内容会覆盖旧内容。');
  sending=true;updateCompose();try{for(const device of new Set(prepared.map(x=>x.device)))await flushDevice(device)}finally{sending=false;updateCompose()}
 }
 function openPair(device){
@@ -376,7 +380,9 @@ $('extract-all').onclick=()=>{extractRows.forEach(r=>r.selected=!!r.name.trim()&
 $('assignment-mode').onchange=()=>{ $('assignment-same-wrap').hidden=$('assignment-mode').value!=='same';rebuildAssignments()};$('assignment-source').onchange=()=>{if($('assignment-mode').value==='same')rebuildAssignments()};$('assignment-build').onclick=rebuildAssignments;$('assignment-apply').onclick=applyAssignments;
 $('shared-text').oninput=e=>{work.shared=e.target.value;save();updateCompose()};
 $('same-mode').onclick=()=>{work.compose='same';save();updateCompose()};$('different-mode').onclick=()=>{work.compose='different';save();renderDifferent();updateCompose()};
-$('send').onclick=sendSelected;
+$('send').onclick=()=>sendSelected('');
+if($('send-maoyan'))$('send-maoyan').onclick=()=>sendSelected('maoyan');
+if($('send-piaoxingqiu'))$('send-piaoxingqiu').onclick=()=>sendSelected('piaoxingqiu');
 $('clear-history').onclick=()=>{work.outbox=work.outbox.filter(r=>!finished(r.status));save();renderOutbox()};
 $('close-pair').onclick=()=>$('pair-dialog').close();$('copy-link').onclick=()=>simpleCopy($('pair-link').value).then(()=>$('pair-status').textContent='连接链接已复制，请在对应手机打开。').catch(err=>$('pair-status').textContent=err.message);
 $('join').onclick=()=>{try{enterPhone(readPair($('pair-input').value))}catch(err){toast(err.message)}};

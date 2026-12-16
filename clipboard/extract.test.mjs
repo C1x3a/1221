@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {extractPeople,extractIdentitySegments,peopleToText} from './extract.mjs';
+import {extractPeople,extractIdentitySegments,peopleToText,idChecksumOk} from './extract.mjs';
 
 const A='11010519491231002X';
 const B='440524188001010014';
@@ -39,4 +39,15 @@ test('splits blank-line separated ticket identity groups into single, double and
  const segments=extractIdentitySegments(`张三 ${A}\n\n李四 ${B}\n王五 ${C}\n\n赵六 ${D}\n钱七 ${E}\n孙八 ${A}`);
  assert.deepEqual(segments.map(segment=>[segment.label,segment.people.length]),[['单人信息',1],['双人信息',2],['3 人信息',3]]);
  assert.equal(peopleToText(segments[1].people),`李四\n${B}\n王五\n${C}`);
+});
+
+test('recognizes ticket-specific 观演人/实名人 labels and checks 18-digit checksum',()=>{
+ const rows=extractPeople(`观演人1：张三 ${A}\n实名人2: 李四 110105194912310021`);
+ assert.equal(rows[0].name,'张三');
+ assert.equal(rows[0].checksumOk,true);
+ assert.equal(rows[1].name,'李四');
+ assert.equal(rows[1].checksumOk,false);
+ assert.match(rows[1].reason,/校验位存疑/);
+ assert.equal(idChecksumOk(A),true);
+ assert.equal(idChecksumOk('110105194912310021'),false);
 });
