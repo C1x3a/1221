@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {extractPeople,extractIdentitySegments,peopleToText,idChecksumOk} from './extract.mjs';
+import {staggerPeopleItems} from './assign.mjs';
 
 const A='11010519491231002X';
 const B='440524188001010014';
@@ -50,4 +51,16 @@ test('recognizes ticket-specific 观演人/实名人 labels and checks 18-digit 
  assert.match(rows[1].reason,/校验位存疑/);
  assert.equal(idChecksumOk(A),true);
  assert.equal(idChecksumOk('110105194912310021'),false);
+});
+
+test('staggerPeopleItems rotates person pairs cyclically across devices without dropping or mutating entries',()=>{
+ const two=['张三',A,'李四',B];
+ assert.deepEqual(staggerPeopleItems(two,0),['张三',A,'李四',B]);
+ assert.deepEqual(staggerPeopleItems(two,1),['李四',B,'张三',A]);
+ assert.deepEqual(staggerPeopleItems(two,2),['张三',A,'李四',B]);
+ const three=['张三',A,'李四',B,'王五','32031119770706001X'];
+ assert.deepEqual(staggerPeopleItems(three,1),['李四',B,'王五','32031119770706001X','张三',A]);
+ assert.deepEqual(staggerPeopleItems(three,2),['王五','32031119770706001X','张三',A,'李四',B]);
+ assert.deepEqual(staggerPeopleItems(['张三',A],1),['张三',A]);
+ assert.deepEqual(staggerPeopleItems(['单条',A,'多余'],1),['单条',A,'多余']);
 });

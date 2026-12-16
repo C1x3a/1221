@@ -1,7 +1,7 @@
 import {TTL,DEVICE_NAMES,PUBLIC_TRANSPORT,token,parseLines,hasSendableText,replaceDeviceEntries,validBatch,validPair,validTransport,pairingCode,readPair,seal,unseal,copyBatch} from './core.mjs';
 import {migrateController,addNamedDevices,renameDevice,removeDevice,saveGroup,groupSelection} from './manage.mjs';
 import {extractIdentitySegments,peopleToText,idShape,idChecksumOk} from './extract.mjs';
-import {orderDevices,assignSegments} from './assign.mjs';
+import {orderDevices,assignSegments,MAOYAN_STAGGER_DELAY_MS,staggerPeopleItems} from './assign.mjs';
 import {createSyncCode,syncKey,fetchSettings,putSettings} from './sync.mjs';
 const $=id=>document.getElementById(id);
 const PREF='c1clip.preferences.v1',SESSION='c1clip.session.v1';
@@ -169,12 +169,14 @@ function connectPhone(){
 async function phoneReceipt(entry){if(!alive(phoneConn))return;try{await sendToController({t:'receipt',id:entry.batch.id,status:entry.status,copied:entry.copied||0,error:entry.error||''})}catch{}}
 async function flushDevice(id){
  const link=channels.get(id);if(!alive(link)||link.flushing)return;
- const pending=work.outbox.filter(e=>e.device===id&&['queued','sent'].includes(e.status)&&Date.now()-(e.lastAttempt||0)>=5000);if(!pending.length)return;
+ const now=Date.now();
+ const pending=work.outbox.filter(e=>e.device===id&&['queued','sent'].includes(e.status)&&(!e.sendAt||now>=e.sendAt)&&now-(e.lastAttempt||0)>=5000);if(!pending.length)return;
  link.flushing=true;try{for(const row of pending){
-  if(Date.now()-(row.lastAttempt||0)<5000)continue;
-  row.lastAttempt=Date.now();
+  const t=Date.now();
+  if((row.sendAt&&t<row.sendAt)||t-(row.lastAttempt||0)<5000)continue;
+  row.lastAttempt=t;
   const device=prefs.controller.devices.find(d=>d.id===id);if(!device)continue;
-  try{await sendToPhone(device,row.autoFill?{t:'batch',batch:row.batch,autoFill:row.autoFill}:{t:'batch',batch:row.batch});if(row.status==='queued')row.status='sent'}catch{row.status='queued'}
+  try{await sendToPhone(device,row.autoFill?{t:'batch',batch:row.batch,autoFill:row.autoFill}:{t:'batch',batch:row.batch});row.sendAt=0;if(row.status==='queued')row.status='sent'}catch{row.status='queued'}
  }}finally{link.flushing=false;scheduleOutbox()}
 }
 function renderDevices(){
@@ -274,7 +276,8 @@ function renderOutbox(){
  for(const row of [...work.outbox].reverse()){
   const name=prefs.controller.devices.find(d=>d.id===row.device)?.name;if(!name)continue;
   const item=el('div','receipt'),head=el('div','receipt-head');head.append(el('span','',name+' · '+row.batch.items.length+' 条'),el('time','',new Date(row.batch.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})));
-  const body=el('div','receipt-state',(statusText[row.status]||'等待连接')+(row.copied?'（'+row.copied+'/'+row.batch.items.length+'）':'')+(row.error?'：'+row.error:''));item.append(head,body);
+  const queuedStagger=row.status==='queued'&&row.sendAt&&row.sendAt>Date.now();
+  const body=el('div','receipt-state',(queuedStagger?'已排队错峰 · 等待顺序下发':(statusText[row.status]||'等待连接'))+(row.copied?'（'+row.copied+'/'+row.batch.items.length+'）':'')+(row.error?'：'+row.error:''));item.append(head,body);
   if(row.status==='error'){const retry=el('button','ghost small','重试发送');retry.onclick=()=>{row.status='queued';row.error='';row.lastAttempt=0;save();flushDevice(row.device);renderOutbox()};item.append(retry)}
   box.append(item);
  }
@@ -282,13 +285,40 @@ function renderOutbox(){
 async function sendSelected(autoFill=''){
  if(!selected.size||sending)return;
  const autoMode=typeof autoFill==='string'?autoFill:'';
- clearExpired();const prepared=[],targets=prefs.controller.devices.filter(x=>selected.has(x.id));let skipped=0;
- try{for(const d of targets){const source=work.compose==='different'?work.drafts[d.id]||'':work.shared||'';if(!hasSendableText(source)){skipped++;continue}let items;try{items=parseLines(source,240)}catch(err){throw new Error(d.name+'：'+err.message)}if(autoMode&&(items.length%2!==0))throw new Error(d.name+'：自动填表需要“姓名一行、身份证一行”成对出现');const previous=work.outbox.find(row=>row.device===d.id),createdAt=Math.max(Date.now(),(previous?.batch.createdAt||0)+1);prepared.push({device:d.id,batch:{id:token(18),createdAt,items},autoFill:autoMode,status:'queued',copied:0})}}
+ clearExpired();const draftList=[],targets=orderDevices(prefs.controller.devices.filter(x=>selected.has(x.id)));let skipped=0;
+ try{for(const d of targets){const source=work.compose==='different'?work.drafts[d.id]||'':work.shared||'';if(!hasSendableText(source)){skipped++;continue}let items;try{items=parseLines(source,240)}catch(err){throw new Error(d.name+'：'+err.message)}if(autoMode&&(items.length%2!==0))throw new Error(d.name+'：自动填表需要“姓名一行、身份证一行”成对出现');draftList.push({device:d,items})}}
  catch(err){feedback(err.message,true);return}
- if(!prepared.length){feedback('所选手机的发送内容均为空，本次没有发送。',true);return}
- const modeHint=autoMode==='maoyan'?'，并通知悟空助手自动打开【猫眼】填表':autoMode==='piaoxingqiu'?'，并通知悟空助手自动打开【票星球】填表':'';
+ if(!draftList.length){feedback('所选手机的发送内容均为空，本次没有发送。',true);return}
+ const useStagger=autoMode==='maoyan'&&($('maoyan-stagger')?.checked??prefs.maoyanStagger!==false)&&draftList.length>1;
+ const baseNow=Date.now(),groupCount=new Map(),prepared=[];
+ let rotatedCount=0;
+ draftList.forEach(({device:d,items},idx)=>{
+  let finalItems=items;
+  if(useStagger&&items.length>=4){
+   const key=items.join('\n');
+   const seenIdx=groupCount.get(key)||0;
+   groupCount.set(key,seenIdx+1);
+   if(seenIdx>0)rotatedCount++;
+   finalItems=staggerPeopleItems(items,seenIdx);
+  }
+  const previous=work.outbox.find(row=>row.device===d.id),createdAt=Math.max(Date.now(),(previous?.batch.createdAt||0)+1);
+  const sendAt=useStagger?(baseNow+idx*MAOYAN_STAGGER_DELAY_MS):0;
+  prepared.push({device:d.id,batch:{id:token(18),createdAt,items:finalItems},autoFill:autoMode,sendAt,status:'queued',copied:0});
+ });
+ const modeHint=autoMode==='maoyan'?(useStagger?'，已开启多机错序防卡'+(rotatedCount?'（错开人员顺序 + ':'（')+'每台间隔 '+(MAOYAN_STAGGER_DELAY_MS/1000).toFixed(1)+' 秒依次打开【猫眼】）':'，并通知悟空助手自动打开【猫眼】填表'):autoMode==='piaoxingqiu'?'，并通知悟空助手自动打开【票星球】填表':'';
  work.outbox=replaceDeviceEntries(work.outbox,prepared);save();renderOutbox();feedback('已向 '+prepared.length+' 部手机发送最新内容'+modeHint+(skipped?'；跳过 '+skipped+' 部空白手机。':'。')+' 新内容会覆盖旧内容。');
- sending=true;updateCompose();try{for(const device of new Set(prepared.map(x=>x.device)))await flushDevice(device)}finally{sending=false;updateCompose()}
+ sending=true;updateCompose();try{
+  for(let i=0;i<prepared.length;i++){
+   const row=prepared[i];
+   const waitMs=row.sendAt?Math.max(0,row.sendAt-Date.now()):0;
+   if(waitMs>0){
+    feedback('正在错序错峰下发猫眼填表（'+i+'/'+prepared.length+'，等待下一台错峰）…');
+    await new Promise(r=>setTimeout(r,waitMs));
+   }
+   await flushDevice(row.device);
+  }
+  if(useStagger)feedback('已完成 '+prepared.length+' 部手机的猫眼错序错峰下发'+modeHint+(skipped?'；跳过 '+skipped+' 部空白手机。':'。'));
+ }finally{sending=false;updateCompose()}
 }
 function openPair(device){
  $('pair-title').textContent=device.name+' · 配对';$('pair-link').value=pairURL(pairFor(device));$('pair-status').textContent=alive(channels.get(device.id))?'这部手机已在线。':'请保持电脑页面打开。';
@@ -392,6 +422,7 @@ $('stop-copy').onclick=()=>{stopCopy=true;$('stop-copy').disabled=true;$('copy-s
 $('confirm-history').onclick=()=>{const entry=currentPhoneBatch();if(!entry||copying||entry.copied!==entry.batch.items.length)return;entry.status='confirmed';save();renderInbox();phoneReceipt(entry)};
 $('clear-batch').onclick=()=>{const entry=currentPhoneBatch();if(!entry||copying)return;const receipt={t:'receipt',id:entry.batch.id,status:'deleted',copied:entry.copied||0};receipts.set(entry.batch.id,receipt);if(receipts.size>100)receipts.delete(receipts.keys().next().value);if(alive(phoneConn))sendToController(receipt).catch(()=>{});work.inbox=work.inbox.filter(e=>e!==entry);save();renderInbox()};
 for(const id of ['interval','copy-method']){$(id).value=prefs[id]||$(id).value;$(id).onchange=()=>{prefs[id]=$(id).value;save()}}
+if($('maoyan-stagger')){$('maoyan-stagger').checked=prefs.maoyanStagger!==false;$('maoyan-stagger').onchange=()=>{prefs.maoyanStagger=$('maoyan-stagger').checked;save()}}
 function resumeNetwork(force=false){
  if(document.visibilityState!=='visible')return;
  if(!force&&!wasHidden&&mqttReady&&(role!=='phone'||alive(phoneConn)))return;
