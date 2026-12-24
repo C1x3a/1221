@@ -16,3 +16,8 @@ test('groups select multiple devices and deletion prunes membership',()=>{
  const c=migrateController({devices:[]});const [a,b,c3]=addNamedDevices(c,'A\nB\nC').added;const g=saveGroup(c,{name:'朋友A',members:[a.id,b.id,b.id,'missing']});
  assert.deepEqual([...groupSelection(c,g.id)],[a.id,b.id]);removeDevice(c,b.id);assert.deepEqual([...groupSelection(c,g.id)],[a.id]);assert.equal(c.devices.length,2);assert.equal(c.devices[1],c3);
 });
+
+test('upgrades legacy passwordless broker-cn.emqx.io to dual public WSS',()=>{
+ const c=migrateController({devices:[],transport:{urls:['wss://broker.emqx.io:8084/mqtt','wss://broker-cn.emqx.io:8084/mqtt'],username:'',password:''}});
+ assert.deepEqual(c.transport.urls,['wss://broker.emqx.io:8084/mqtt','wss://test.mosquitto.org:8081/mqtt']);
+});

@@ -1,9 +1,12 @@
-import {token} from './core.mjs';
+import {token,PUBLIC_TRANSPORT} from './core.mjs';
 export function cleanName(value){const name=String(value||'').trim();if(!name)throw new Error('名称不能为空');if(name.length>60)throw new Error('名称最多 60 个字符');return name}
 export function migrateController(controller){
  if(!Array.isArray(controller.devices))controller.devices=[];
  const ids=new Set(controller.devices.map(d=>d.id));
  controller.groups=(Array.isArray(controller.groups)?controller.groups:[]).filter(g=>g&&typeof g.id==='string'&&typeof g.name==='string'&&Array.isArray(g.members)).map(g=>({...g,members:[...new Set(g.members)].filter(id=>ids.has(id))}));
+ if(controller.transport&&!controller.transport.username&&!controller.transport.password&&Array.isArray(controller.transport.urls)&&controller.transport.urls.some(u=>String(u).includes('broker-cn.emqx.io'))){
+  controller.transport={urls:[...PUBLIC_TRANSPORT.urls],username:'',password:''};
+ }
  return controller;
 }
 export function addNamedDevices(controller,text){

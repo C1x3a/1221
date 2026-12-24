@@ -102,6 +102,7 @@ function bootNetwork(){
  if(!window.mqtt||!crypto.subtle){connection('当前浏览器版本过旧，无法使用加密连接服务。',true);return}
  if(role==='phone'&&!prefs.phone){connection('等待配对：请扫描电脑上对应手机的二维码');return}
  if(role==='phone'&&!validPair(prefs.phone)){connection('这部手机使用旧版配对，请回电脑重新扫码。',true);return}
+ if(role==='phone'&&prefs.phone?.broker&&!prefs.phone.broker.username&&!prefs.phone.broker.password&&Array.isArray(prefs.phone.broker.urls)&&prefs.phone.broker.urls.some(u=>String(u).includes('broker-cn.emqx.io'))){prefs.phone.broker.urls=[...PUBLIC_TRANSPORT.urls];save()}
  if(!validTransport(transport())){connection(role==='phone'?'这部手机使用旧版配对，请回电脑重新扫码。':'连接设置不完整，请重新填写。',true);return}
  transport().urls.forEach((_,index)=>startBroker(gen,index));
 }

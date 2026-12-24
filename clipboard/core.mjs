@@ -3,7 +3,7 @@ export const TTL=12*60*60*1000;
 export const LIMIT=240;
 export const MAX_CHARS=16000;
 export const DEVICE_NAMES=['小米 12 Pro · 1','小米 12 Pro · 2','红米 K60E','红米 K50 Pro'];
-export const PUBLIC_TRANSPORT={urls:['wss://broker.emqx.io:8084/mqtt','wss://broker-cn.emqx.io:8084/mqtt'],username:'',password:''};
+export const PUBLIC_TRANSPORT={urls:['wss://broker.emqx.io:8084/mqtt','wss://test.mosquitto.org:8081/mqtt'],username:'',password:''};
 export const token=(bytes=24)=>to64(crypto.getRandomValues(new Uint8Array(bytes)));
 export function to64(bytes){return btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')}
 export function from64(text){if(typeof text!=='string'||!/^[A-Za-z0-9_-]+$/.test(text))throw new Error('连接信息格式不正确');return Uint8Array.from(atob(text.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))}
