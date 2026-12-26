@@ -17,7 +17,7 @@ test('groups select multiple devices and deletion prunes membership',()=>{
  assert.deepEqual([...groupSelection(c,g.id)],[a.id,b.id]);removeDevice(c,b.id);assert.deepEqual([...groupSelection(c,g.id)],[a.id]);assert.equal(c.devices.length,2);assert.equal(c.devices[1],c3);
 });
 
-test('upgrades legacy passwordless broker-cn.emqx.io to dual public WSS',()=>{
+test('upgrades legacy passwordless public brokers to default Shenzhen EMQX WSS',()=>{
  const c=migrateController({devices:[],transport:{urls:['wss://broker.emqx.io:8084/mqtt','wss://broker-cn.emqx.io:8084/mqtt'],username:'',password:''}});
- assert.deepEqual(c.transport.urls,['wss://broker.emqx.io:8084/mqtt','wss://test.mosquitto.org:8081/mqtt']);
+ assert.deepEqual(c.transport,{urls:['wss://cf73a4d5.ala.cn-shenzhen.emqxsl.cn:8084/mqtt'],username:'c1clip',password:'C1clipMqtt2026Auth9x'});
 });
