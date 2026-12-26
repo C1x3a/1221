@@ -22,7 +22,7 @@ function toast(text){$('toast').textContent=text;$('toast').hidden=false;clearTi
 function save(){try{localStorage.setItem(PREF,JSON.stringify(prefs));sessionStorage.setItem(SESSION,JSON.stringify(work))}catch{if(!storageFailed){storageFailed=true;toast('浏览器未能保存本机状态，关闭页面后可能需要重新配对。')}}}
 function feedback(text,error=false){$('send-result').textContent=text;$('send-result').className='feedback'+(error?' error':'')}
 function connection(text,bad=false){$('connection-text').textContent=text;$('connection').className='connection'+(bad?' bad':'')}
-function publicTransport(){return {urls:[...PUBLIC_TRANSPORT.urls],username:'',password:''}}
+function publicTransport(){return {urls:[...PUBLIC_TRANSPORT.urls],username:PUBLIC_TRANSPORT.username||'',password:PUBLIC_TRANSPORT.password||''}}
 function ensureController(){if(!prefs.controller)prefs.controller={host:'c1clip-'+token(18),devices:DEVICE_NAMES.map(name=>({id:'d'+token(12),name,key:token(32)})),transport:publicTransport()};migrateController(prefs.controller);if(!validTransport(prefs.controller.transport))prefs.controller.transport=publicTransport();if(!selectedInitialized){const ids=new Set(prefs.controller.devices.map(d=>d.id));(Array.isArray(work.selected)?work.selected:[...ids]).filter(id=>ids.has(id)).forEach(id=>selected.add(id));selectedInitialized=true;if(!prefs.controller.groups.some(g=>g.id===activeGroup))activeGroup=null}save()}
 function syncTime(value){if(!value)return '';const date=new Date(value);return Number.isNaN(date.getTime())?'':date.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}
 function renderSync(){
@@ -102,7 +102,7 @@ function bootNetwork(){
  if(!window.mqtt||!crypto.subtle){connection('当前浏览器版本过旧，无法使用加密连接服务。',true);return}
  if(role==='phone'&&!prefs.phone){connection('等待配对：请扫描电脑上对应手机的二维码');return}
  if(role==='phone'&&!validPair(prefs.phone)){connection('这部手机使用旧版配对，请回电脑重新扫码。',true);return}
- if(role==='phone'&&prefs.phone?.broker&&!prefs.phone.broker.username&&!prefs.phone.broker.password&&Array.isArray(prefs.phone.broker.urls)&&prefs.phone.broker.urls.some(u=>String(u).includes('broker-cn.emqx.io'))){prefs.phone.broker.urls=[...PUBLIC_TRANSPORT.urls];save()}
+ if(role==='phone'&&prefs.phone?.broker&&!prefs.phone.broker.username&&!prefs.phone.broker.password&&Array.isArray(prefs.phone.broker.urls)&&prefs.phone.broker.urls.some(u=>/broker-cn\.emqx\.io|broker\.emqx\.io|test\.mosquitto\.org/.test(String(u)))){prefs.phone.broker={urls:[...PUBLIC_TRANSPORT.urls],username:PUBLIC_TRANSPORT.username||'',password:PUBLIC_TRANSPORT.password||''};save()}
  if(!validTransport(transport())){connection(role==='phone'?'这部手机使用旧版配对，请回电脑重新扫码。':'连接设置不完整，请重新填写。',true);return}
  transport().urls.forEach((_,index)=>startBroker(gen,index));
 }
@@ -390,7 +390,7 @@ function saveNetworkSettings(event){
  }catch(err){$('network-error').textContent=err.message}
 }
 function restorePublicNetwork(){
- const config=publicTransport();$('broker-url').value=config.urls[0];$('broker-backup-url').value=config.urls[1];$('broker-user').value='';$('broker-password').value='';$('network-error').textContent='已恢复免费公共节点，点击“保存并连接”生效。';
+ const config=publicTransport();$('broker-url').value=config.urls[0]||'';$('broker-backup-url').value=config.urls[1]||'';$('broker-user').value=config.username||'';$('broker-password').value=config.password||'';$('network-error').textContent='已恢复默认深圳节点，点击“保存并连接”生效。';
 }
 $('mode-controller').onclick=()=>setRole('controller');$('mode-phone').onclick=()=>setRole('phone');$('reconnect').onclick=()=>{if(copying){toast('复制结束后再重连');return}bootNetwork()};
 $('network-settings').onclick=openNetworkSettings;$('network-form').onsubmit=saveNetworkSettings;$('network-public').onclick=restorePublicNetwork;$('broker-show-password').onchange=e=>$('broker-password').type=e.target.checked?'text':'password';
